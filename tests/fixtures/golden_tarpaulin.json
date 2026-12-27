@@ -1,0 +1,29 @@
+{
+  "files": [
+    {
+      "path": ["", "github", "workspace", "src", "lib.rs"],
+      "content": "",
+      "traces": [
+        {"line": 3, "address": [4096], "length": 1, "stats": {"Line": 2}, "fn_name": "classify"},
+        {"line": 4, "address": [4100], "length": 1, "stats": {"Line": 2}, "fn_name": "classify"},
+        {"line": 6, "address": [4104], "length": 1, "stats": {"Line": 1}, "fn_name": "classify"},
+        {"line": 8, "address": [4108], "length": 1, "stats": {"Line": 1}, "fn_name": "classify"},
+        {"line": 15, "address": [4112], "length": 1, "stats": {"Line": 0}, "fn_name": "classify"}
+      ],
+      "covered": 4,
+      "coverable": 5
+    },
+    {
+      "path": ["", "github", "workspace", "src", "math.rs"],
+      "content": "",
+      "traces": [
+        {"line": 1, "address": [8192], "length": 1, "stats": {"Line": 1}, "fn_name": "cube"},
+        {"line": 2, "address": [8196], "length": 1, "stats": {"Line": 1}, "fn_name": "cube"},
+        {"line": 6, "address": [8200], "length": 1, "stats": {"Line": 0}, "fn_name": "never_called"},
+        {"line": 7, "address": [8204], "length": 1, "stats": {"Line": 0}, "fn_name": "never_called"}
+      ],
+      "covered": 2,
+      "coverable": 4
+    }
+  ]
+}

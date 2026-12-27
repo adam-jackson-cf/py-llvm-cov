@@ -1,0 +1,113 @@
+<?xml version="1.0" ?>
+<!DOCTYPE coverage SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd">
+<coverage branch-rate="0" branches-covered="0" branches-valid="0" complexity="0" line-rate="0.6976744186046512" lines-covered="30" lines-valid="43" timestamp="1798366888" version="2.0.3">
+    <sources>
+        <source>/workspace/golden_crate</source>
+    </sources>
+    <packages>
+        <package line-rate="0.6976744186046512" branch-rate="0" name="src" complexity="0">
+            <classes>
+                <class branch-rate="0" complexity="0" filename="src/math.rs" line-rate="0.4" name="src.math.rs">
+                    <methods>
+                        <method name="golden_crate::math::never_called" signature="" complexity="0" line-rate="0" branch-rate="0">
+                            <lines>
+                                <line hits="0" number="6" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::math::cube" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="1" number="1" branch="false"/>
+                            </lines>
+                        </method>
+                    </methods>
+                    <lines>
+                        <line branch="false" hits="1" number="1"/>
+                        <line branch="false" hits="1" number="2"/>
+                        <line branch="false" hits="1" number="3"/>
+                        <line branch="false" hits="1" number="4"/>
+                        <line branch="false" hits="0" number="6"/>
+                        <line branch="false" hits="0" number="7"/>
+                        <line branch="false" hits="0" number="8"/>
+                        <line branch="false" hits="0" number="9"/>
+                        <line branch="false" hits="0" number="10"/>
+                        <line branch="false" hits="0" number="11"/>
+                    </lines>
+                </class>
+                <class branch-rate="0" complexity="0" filename="src/lib.rs" line-rate="0.7878787878787878" name="src.lib.rs">
+                    <methods>
+                        <method name="golden_crate::pick_max::&lt;f64&gt;" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="1" number="19" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::pick_max::&lt;i32&gt;" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="1" number="19" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::with_closure::{closure#0}" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="2" number="28" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::with_closure" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="1" number="27" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::unused_multiline" signature="" complexity="0" line-rate="0" branch-rate="0">
+                            <lines>
+                                <line hits="0" number="31" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::classify" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="2" number="3" branch="false"/>
+                            </lines>
+                        </method>
+                        <method name="golden_crate::tests::test_classify_and_generics" signature="" complexity="0" line-rate="1" branch-rate="1">
+                            <lines>
+                                <line hits="1" number="43" branch="false"/>
+                            </lines>
+                        </method>
+                    </methods>
+                    <lines>
+                        <line branch="false" hits="2" number="3"/>
+                        <line branch="false" hits="2" number="4"/>
+                        <line branch="false" hits="2" number="5"/>
+                        <line branch="false" hits="1" number="6"/>
+                        <line branch="false" hits="1" number="8"/>
+                        <line branch="false" hits="2" number="10"/>
+                        <line branch="false" hits="1" number="11"/>
+                        <line branch="false" hits="1" number="12"/>
+                        <line branch="false" hits="1" number="13"/>
+                        <line branch="false" hits="0" number="15"/>
+                        <line branch="false" hits="2" number="17"/>
+                        <line branch="false" hits="2" number="19"/>
+                        <line branch="false" hits="2" number="20"/>
+                        <line branch="false" hits="1" number="21"/>
+                        <line branch="false" hits="1" number="23"/>
+                        <line branch="false" hits="2" number="25"/>
+                        <line branch="false" hits="1" number="27"/>
+                        <line branch="false" hits="2" number="28"/>
+                        <line branch="false" hits="1" number="29"/>
+                        <line branch="false" hits="0" number="31"/>
+                        <line branch="false" hits="0" number="32"/>
+                        <line branch="false" hits="0" number="33"/>
+                        <line branch="false" hits="0" number="34"/>
+                        <line branch="false" hits="0" number="35"/>
+                        <line branch="false" hits="0" number="36"/>
+                        <line branch="false" hits="1" number="43"/>
+                        <line branch="false" hits="1" number="44"/>
+                        <line branch="false" hits="1" number="45"/>
+                        <line branch="false" hits="1" number="46"/>
+                        <line branch="false" hits="1" number="47"/>
+                        <line branch="false" hits="1" number="48"/>
+                        <line branch="false" hits="1" number="49"/>
+                        <line branch="false" hits="1" number="50"/>
+                    </lines>
+                </class>
+            </classes>
+        </package>
+    </packages>
+</coverage>
