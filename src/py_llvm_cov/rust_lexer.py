@@ -174,6 +174,59 @@ def _scan_quoted_string(text: str, quote_end: int) -> int:
     return n
 
 
+def strip_rust_comments_and_strings(source: str) -> str:
+    """Strip Rust comments (including nested ``/* /* */ */``) and string/char literals.
+
+    Replaces comment bodies and literal contents with spaces while preserving line
+    structure (newlines) so downstream symbol/path scans never false-match commented-out
+    imports or literal text.
+    """
+    text = source.lstrip("\ufeff")
+    n = len(text)
+    pos = 0
+    out: list[str] = []
+
+    while pos < n:
+        m = _LEX_RE.search(text, pos)
+        if m is None:
+            out.append(text[pos:])
+            break
+        start = m.start()
+        end = m.end()
+        kind = m.lastgroup
+        assert kind is not None
+
+        if start > pos:
+            out.append(text[pos:start])
+
+        if kind == "line_comment":
+            out.append(" " * (end - start))
+            pos = end
+        elif kind == "block_comment":
+            comment_end = _scan_nested_block_comment(text, start)
+            seg = text[start:comment_end]
+            out.append("\n" * seg.count("\n") if "\n" in seg else " ")
+            pos = comment_end
+        elif kind == "raw_str":
+            str_end = _scan_raw_string(text, start, end)
+            seg = text[start:str_end]
+            out.append("\n" * seg.count("\n") if "\n" in seg else " ")
+            pos = str_end
+        elif kind == "str_start":
+            str_end = _scan_quoted_string(text, end)
+            seg = text[start:str_end]
+            out.append("\n" * seg.count("\n") if "\n" in seg else " ")
+            pos = str_end
+        elif kind == "char_lit":
+            out.append(" ")
+            pos = end
+        else:
+            out.append(text[start:end])
+            pos = end
+
+    return "".join(out)
+
+
 def tokenize_rust(source: str) -> list[RustToken]:
     """Tokenize full Rust source code accurately with zero size truncation."""
     text = source.lstrip("\ufeff")

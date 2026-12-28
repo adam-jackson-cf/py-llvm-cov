@@ -58,7 +58,10 @@ py-llvm-cov analyze /path/to/rust-repo --no-auto-discover --json
 ### Rust Lexer & Repository Analysis
 
 - `tokenize_rust(source: str) -> list[RustToken]`
+- `strip_rust_comments_and_strings(source: str) -> str`
 - `analyze_rust_source(source: str, *, path="<memory>") -> RustFileAnalysis`
+- `parse_cargo_crates_from_manifests(cargo_manifests) -> tuple[dict[str, str], dict[str, str]]`
+- `compute_rust_reachability(prod_files, test_files, *, prod_texts=None, cargo_manifests=None, rust_crates=None, include_inline_tests=False, include_facade_reexports=True) -> tuple[RustTestLink, ...]`
 - `load_cargo_workspace(repo_root: Path) -> CargoWorkspace`
 - `analyze_rust_workspace(repo_root: Path) -> RepoStaticAnalysis`
 - `analyze_repository(repo_root: Path | str, *, artifacts=None, auto_discover=True) -> CoverageReport`

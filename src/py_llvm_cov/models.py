@@ -216,6 +216,16 @@ class ReachabilityEvidence:
 
 
 @dataclass(frozen=True)
+class RustTestLink:
+    """Static test-to-production reachability link emitted by ``compute_rust_reachability``."""
+
+    production_path: str
+    test_path: str
+    confidence: Literal["high", "medium"] = "high"
+    reason: str = "import_match"
+
+
+@dataclass(frozen=True)
 class FileCoverage:
     """Normalized per-file coverage & Rust static-reachability record."""
 
