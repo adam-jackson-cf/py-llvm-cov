@@ -14,6 +14,7 @@ from py_llvm_cov.models import (
     FileCoverage,
 )
 from py_llvm_cov.parsers import parse_coverage_artifact
+from py_llvm_cov.runner import RunnerToolChoice, collect_coverage
 from py_llvm_cov.workspace import analyze_rust_workspace
 
 # Standard relative locations for auto-discovered Rust/LLVM/Tarpaulin coverage artifacts.
@@ -73,6 +74,10 @@ def analyze_repository(
     *,
     artifacts: Sequence[Path | str] | None = None,
     auto_discover: bool = True,
+    run_tests: bool = False,
+    timeout_seconds: float = 300.0,
+    prefer_tool: RunnerToolChoice = "auto",
+    runner_args: Sequence[str] = (),
 ) -> CoverageReport:
     """Analyze a Rust repository with strict epistemic separation.
 
@@ -81,6 +86,11 @@ def analyze_repository(
       in the runtime artifacts receive ``status="measured"`` and exact runtime
       ``coverage_pct``; production files absent from partial runtime artifacts stay
       ``status="unmeasured"`` with ``coverage_pct=None`` (never fabricated ``0%``).
+    - When ``run_tests=True`` (opt-in; defaults to ``False``) and no explicit ``artifacts``
+      or fresh ``llvm-cov`` / ``tarpaulin`` JSON artifact already exists, invokes
+      :func:`collect_coverage` inside an isolated temporary directory bounded by
+      ``timeout_seconds``. If collection fails or the toolchain is absent, fails closed
+      with structured warnings and ``coverage_pct=None``.
     - When no runtime coverage artifacts exist, returns ``mode="static_reachability"``
       with ``overall_coverage_pct=None`` and categorical reachability signals per
       production file (``inline_cfg_test``, ``doctest``, ``direct_import``,
@@ -97,9 +107,9 @@ def analyze_repository(
 
     runtime_report: CoverageReport | None = None
     warnings: list[str] = []
+    parsed_reports: list[CoverageReport] = []
 
     if artifact_paths:
-        parsed_reports: list[CoverageReport] = []
         for art in artifact_paths:
             try:
                 parsed_reports.append(
@@ -111,9 +121,26 @@ def analyze_repository(
                 )
             except (OSError, ValueError) as exc:
                 warnings.append(f"Failed to parse coverage artifact {art}: {exc}")
-        if parsed_reports:
-            runtime_report = merge_reports(parsed_reports)
-            warnings.extend(runtime_report.warnings)
+
+    has_fresh_json_report = any(
+        r.source_format in ("llvm-cov-json", "tarpaulin-json") for r in parsed_reports
+    )
+    if run_tests and artifacts is None and not has_fresh_json_report:
+        collected = collect_coverage(
+            root,
+            timeout_seconds=timeout_seconds,
+            prefer_tool=prefer_tool,
+            extra_args=runner_args,
+            reuse_existing=False,
+            known_repo_files=static.all_repo_files,
+        )
+        warnings.extend(collected.warnings)
+        if collected.report is not None:
+            parsed_reports.append(collected.report)
+
+    if parsed_reports:
+        runtime_report = merge_reports(parsed_reports)
+        warnings.extend(runtime_report.warnings)
 
     runtime_by_file = runtime_report.by_filename() if runtime_report is not None else {}
 

@@ -143,6 +143,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Do not auto-discover coverage artifacts in standard repo paths.",
     )
     analyze_p.add_argument(
+        "--run-tests",
+        action="store_true",
+        help="Opt-in: run cargo llvm-cov (or cargo tarpaulin) in an isolated temp dir if no fresh JSON coverage exists.",
+    )
+    analyze_p.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=300.0,
+        help="Timeout in seconds for --run-tests coverage collection (default: 300).",
+    )
+    analyze_p.add_argument(
+        "--prefer-tool",
+        choices=("auto", "llvm-cov", "tarpaulin"),
+        default="auto",
+        help="Preferred coverage runner for --run-tests (default: auto).",
+    )
+    analyze_p.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -294,6 +311,9 @@ def _cmd_analyze(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) ->
         repo_root,
         artifacts=args.artifacts,
         auto_discover=not args.no_auto_discover,
+        run_tests=bool(args.run_tests),
+        timeout_seconds=float(args.timeout_seconds),
+        prefer_tool=args.prefer_tool,
     )
     rendered = _render_report(
         report,

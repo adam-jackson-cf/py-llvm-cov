@@ -38,6 +38,7 @@ Analyze a Rust repository with full Cargo workspace discovery, streaming Rust le
 py-llvm-cov analyze /path/to/rust-repo
 py-llvm-cov analyze /path/to/rust-repo --json
 py-llvm-cov analyze /path/to/rust-repo --artifact llvm-cov.json --json
+py-llvm-cov analyze /path/to/rust-repo --run-tests --timeout-seconds 180 --json
 py-llvm-cov analyze /path/to/rust-repo --no-auto-discover --json
 ```
 
@@ -64,7 +65,8 @@ py-llvm-cov analyze /path/to/rust-repo --no-auto-discover --json
 - `compute_rust_reachability(prod_files, test_files, *, prod_texts=None, cargo_manifests=None, rust_crates=None, include_inline_tests=False, include_facade_reexports=True) -> tuple[RustTestLink, ...]`
 - `load_cargo_workspace(repo_root: Path) -> CargoWorkspace`
 - `analyze_rust_workspace(repo_root: Path) -> RepoStaticAnalysis`
-- `analyze_repository(repo_root: Path | str, *, artifacts=None, auto_discover=True) -> CoverageReport`
+- `collect_coverage(repo_root: Path | str, *, timeout_seconds=300.0, prefer_tool="auto", extra_args=(), reuse_existing=False, known_repo_files=None) -> CoverageCollectionResult`
+- `analyze_repository(repo_root: Path | str, *, artifacts=None, auto_discover=True, run_tests=False, timeout_seconds=300.0, prefer_tool="auto", runner_args=()) -> CoverageReport`
 
 ### Formatters & Serialization
 

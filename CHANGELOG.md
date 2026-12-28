@@ -5,6 +5,14 @@ All notable changes to `py-llvm-cov` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- Added opt-in runtime coverage collection runner: `collect_coverage(repo_root, *, timeout_seconds=300.0, prefer_tool="auto", extra_args=(), reuse_existing=False, known_repo_files=None) -> CoverageCollectionResult` and opt-in `run_tests: bool = False` (plus `timeout_seconds`, `prefer_tool`, `runner_args`) on `analyze_repository()` and CLI `py-llvm-cov analyze --run-tests`.
+- Default remains `run_tests=False` (never executes Cargo tests unless explicitly opted in).
+- Auto-detects `cargo llvm-cov --json --output-path <tmp>` with fallback to `cargo tarpaulin --out Json --output-dir <tmp>`, isolating `CARGO_TARGET_DIR` and report files inside a temporary directory so the target repository remains unmodified.
+- Fails closed with structured warnings on missing toolchain, timeout, non-zero exit status, or unreadable output while preserving strict epistemic separation (`coverage_pct=None`, never fabricating static percentages).
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

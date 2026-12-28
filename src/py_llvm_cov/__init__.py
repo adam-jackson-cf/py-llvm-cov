@@ -41,6 +41,12 @@ from py_llvm_cov.parsers import (
 )
 from py_llvm_cov.paths import is_external_rust_path, normalize_coverage_path
 from py_llvm_cov.reachability import compute_rust_reachability, parse_cargo_crates_from_manifests
+from py_llvm_cov.runner import (
+    CoverageCollectionResult,
+    RunnerToolChoice,
+    RunnerToolUsed,
+    collect_coverage,
+)
 from py_llvm_cov.rust_lexer import (
     RustToken,
     analyze_rust_source,
@@ -50,13 +56,14 @@ from py_llvm_cov.rust_lexer import (
 from py_llvm_cov.workspace import RepoStaticAnalysis, analyze_rust_workspace, load_cargo_workspace
 from py_llvm_cov.xml_safety import parse_xml_safe
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "BranchCoverage",
     "CargoCrate",
     "CargoTarget",
     "CargoWorkspace",
+    "CoverageCollectionResult",
     "CoverageMode",
     "CoverageReport",
     "CoverageSegment",
@@ -74,6 +81,8 @@ __all__ = [
     "ReachabilityEvidence",
     "ReachabilityKind",
     "RepoStaticAnalysis",
+    "RunnerToolChoice",
+    "RunnerToolUsed",
     "RustFileAnalysis",
     "RustTestLink",
     "RustToken",
@@ -82,6 +91,7 @@ __all__ = [
     "analyze_repository",
     "analyze_rust_source",
     "analyze_rust_workspace",
+    "collect_coverage",
     "compute_rust_reachability",
     "discover_coverage_artifacts",
     "expand_llvm_segments",
