@@ -35,18 +35,36 @@ _AUTO_DISCOVERY_CANDIDATES: tuple[str, ...] = (
 )
 
 
+def _is_contained_non_symlink(candidate: Path, resolved_root: Path) -> bool:
+    """Return True if *candidate* is a regular non-symlink file inside *resolved_root*."""
+    if candidate.is_symlink():
+        return False
+    # Check intermediate directories under repo_root for symlinks as well.
+    cur = candidate.parent
+    while cur != resolved_root and cur != cur.parent:
+        if cur.is_symlink():
+            return False
+        cur = cur.parent
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved.is_file() and resolved.is_relative_to(resolved_root)
+
+
 def discover_coverage_artifacts(repo_root: Path) -> list[Path]:
-    """Discover standard coverage artifact files inside *repo_root*."""
+    """Discover standard coverage artifact files inside *repo_root* (skipping symlinks)."""
     root = repo_root.resolve()
     found: list[Path] = []
     seen: set[Path] = set()
     for rel in _AUTO_DISCOVERY_CANDIDATES:
         cand = root / rel
-        if cand.is_file():
-            resolved = cand.resolve()
-            if resolved not in seen:
-                seen.add(resolved)
-                found.append(cand)
+        if not _is_contained_non_symlink(cand, root):
+            continue
+        resolved = cand.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            found.append(cand)
     return found
 
 

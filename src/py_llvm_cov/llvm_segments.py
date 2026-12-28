@@ -10,16 +10,15 @@ Implements both halves of LLVM's ``llvm-cov`` accounting from
    exact per-line execution counts matching ``llvm-cov export --format=lcov`` (``DA:``).
 2. **Per-function instantiation-group summary accounting** (``FileCoverageSummary::get``):
    Groups generic/monomorphized instantiations in ``data[].functions[]`` by their primary
-   source span, sums execution counts across instantiations per region/line/branch, and
-   aggregates per-function metrics into file and report totals matching ``llvm-cov report``
-   and ``cargo llvm-cov --summary-only`` to **0.00 pp** (including closures sharing a line
-   with their enclosing function and overlapping nested code regions).
+   source span, selects the best-covered instantiation representative, and aggregates
+   per-function metrics into file and report totals matching ``llvm-cov report`` and
+   ``cargo llvm-cov --summary-only`` to **0.00 pp**.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +29,36 @@ from py_llvm_cov.models import (
     FunctionCoverage,
     MetricSummary,
 )
+
+# Defensive upper bounds preventing crafted JSON OOM DoS during segment/region line expansion.
+MAX_LINE_NUMBER = 2_000_000
+MAX_SPAN_LINES = 500_000
+
+
+def _require_strict_int(
+    value: Any,
+    *,
+    field: str,
+    min_value: int | None = None,
+    max_value: int | None = None,
+) -> int:
+    """Validate that *value* is a true ``int`` (never ``bool`` or ``float``/``Infinity``)."""
+    if type(value) is not int:
+        raise ValueError(f"Expected integer for {field}, got {type(value).__name__}: {value!r}")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"Value for {field} must be >= {min_value}, got {value}")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"Value for {field} exceeds maximum {max_value}: {value}")
+    return value
+
+
+def _require_strict_bool(value: Any, *, field: str) -> bool:
+    """Validate an LLVM JSON boolean flag (accepts ``bool`` or integer ``0``/``1``)."""
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    raise ValueError(f"Expected boolean for {field}, got {type(value).__name__}: {value!r}")
 
 
 @dataclass(frozen=True)
@@ -56,15 +85,25 @@ class FunctionGroupFileSummary:
 
 def parse_raw_segment(raw: Sequence[Any]) -> CoverageSegment:
     """Parse an LLVM JSON segment tuple (v2.0.0 5-tuple or v2.0.1+/v3.1.0 6-tuple)."""
+    if isinstance(raw, (str, bytes, bytearray)) or not isinstance(raw, Sequence):
+        raise ValueError(f"Invalid LLVM coverage segment (expected list/tuple): {raw!r}")
     if len(raw) < 5:
         raise ValueError(f"Invalid LLVM coverage segment (expected >=5 items): {raw!r}")
+    line = _require_strict_int(raw[0], field="segment.line", min_value=1, max_value=MAX_LINE_NUMBER)
+    col = _require_strict_int(raw[1], field="segment.col", min_value=0)
+    count = _require_strict_int(raw[2], field="segment.count", min_value=0)
+    has_count = _require_strict_bool(raw[3], field="segment.hasCount")
+    is_region_entry = _require_strict_bool(raw[4], field="segment.isRegionEntry")
+    is_gap_region = (
+        _require_strict_bool(raw[5], field="segment.isGapRegion") if len(raw) >= 6 else False
+    )
     return CoverageSegment(
-        line=int(raw[0]),
-        col=int(raw[1]),
-        count=int(raw[2]),
-        has_count=bool(raw[3]),
-        is_region_entry=bool(raw[4]),
-        is_gap_region=bool(raw[5]) if len(raw) >= 6 else False,
+        line=line,
+        col=col,
+        count=count,
+        has_count=has_count,
+        is_region_entry=is_region_entry,
+        is_gap_region=is_gap_region,
     )
 
 
@@ -137,12 +176,21 @@ def expand_llvm_segments(
     """Expand LLVM coverage segments into per-line execution counts and summaries.
 
     Reproduces LLVM ``llvm-cov`` per-line execution counts (including interior lines of
-    multi-line covered and uncovered regions) from raw ``segments[]`` entries.
+    multi-line covered and uncovered regions) from raw ``segments[]`` entries while
+    enforcing hard line/span bounds to prevent OOM DoS on crafted inputs.
     """
-    parsed: list[CoverageSegment] = [
-        seg if isinstance(seg, CoverageSegment) else parse_raw_segment(seg)
-        for seg in segments
-    ]
+    parsed: list[CoverageSegment] = []
+    for raw_seg in segments:
+        if isinstance(raw_seg, CoverageSegment):
+            _require_strict_int(
+                raw_seg.line, field="segment.line", min_value=1, max_value=MAX_LINE_NUMBER
+            )
+            _require_strict_int(raw_seg.col, field="segment.col", min_value=0)
+            _require_strict_int(raw_seg.count, field="segment.count", min_value=0)
+            parsed.append(raw_seg)
+        else:
+            parsed.append(parse_raw_segment(raw_seg))
+
     if not parsed:
         branch_total = sum(b.total_outcomes for b in branches)
         branch_cov = sum(b.covered_outcomes for b in branches)
@@ -171,6 +219,12 @@ def expand_llvm_segments(
     for idx, cur_line in enumerate(sorted_seg_lines):
         if idx > 0 and wrapped is not None and wrapped.has_count and not wrapped.is_gap_region:
             prev_line = sorted_seg_lines[idx - 1]
+            span = cur_line - prev_line
+            if span > MAX_SPAN_LINES:
+                raise ValueError(
+                    f"LLVM segment span ({prev_line}..{cur_line}, {span} lines) "
+                    f"exceeds maximum allowed span ({MAX_SPAN_LINES})"
+                )
             for interior_line in range(prev_line + 1, cur_line):
                 line_hits[interior_line] = wrapped.count
 
@@ -214,17 +268,25 @@ def parse_llvm_branches(raw_branches: Sequence[Any]) -> tuple[BranchCoverage, ..
     for entry in raw_branches:
         if not isinstance(entry, (list, tuple)) or len(entry) < 6:
             continue
-        kind = int(entry[8]) if len(entry) >= 9 else 4
+        kind = (
+            _require_strict_int(entry[8], field="branch.kind", min_value=0)
+            if len(entry) >= 9
+            else 4
+        )
         if kind != 4:
             continue
         out.append(
             BranchCoverage(
-                line_start=int(entry[0]),
-                col_start=int(entry[1]),
-                line_end=int(entry[2]),
-                col_end=int(entry[3]),
-                true_count=int(entry[4]),
-                false_count=int(entry[5]),
+                line_start=_require_strict_int(
+                    entry[0], field="branch.line_start", min_value=1, max_value=MAX_LINE_NUMBER
+                ),
+                col_start=_require_strict_int(entry[1], field="branch.col_start", min_value=0),
+                line_end=_require_strict_int(
+                    entry[2], field="branch.line_end", min_value=1, max_value=MAX_LINE_NUMBER
+                ),
+                col_end=_require_strict_int(entry[3], field="branch.col_end", min_value=0),
+                true_count=_require_strict_int(entry[4], field="branch.true_count", min_value=0),
+                false_count=_require_strict_int(entry[5], field="branch.false_count", min_value=0),
                 kind=kind,
             )
         )
@@ -232,54 +294,66 @@ def parse_llvm_branches(raw_branches: Sequence[Any]) -> tuple[BranchCoverage, ..
 
 
 def compute_function_group_summaries(
-    raw_functions: Sequence[dict[str, Any]],
+    raw_functions: Sequence[Any],
 ) -> dict[str, FunctionGroupFileSummary]:
     """Compute exact LLVM ``FileCoverageSummary`` metrics from ``data[].functions[]``.
 
     Mirrors ``CoverageMapping::getInstantiationGroups`` + ``FunctionCoverageSummary::get``
     + ``FileCoverageSummary::addInstantiation``:
     - Instantiations of generic functions sharing ``(primary_filename, first_region_span)``
-      are merged into one logical function group, summing execution counts per region and
-      per branch across instantiations.
-    - Each function group contributes its own code regions, mapped lines (expanded across
-      every region's ``line_start..=line_end``), and branches to the owning file's summary.
+      are grouped into one logical function group, picking the best-covered instantiation
+      representative for file-level summary accounting.
+    - Enforces strict typing (no ``bool``/``Infinity``/non-dict entries) and hard bounds
+      on region line spans to prevent OOM DoS.
     """
-    # primary_file -> fn_span -> list of raw function dicts
     groups_by_file: dict[
-        str, dict[tuple[int, int, int, int], list[dict[str, Any]]]
+        str, dict[tuple[int, int, int, int], list[Mapping[str, Any]]]
     ] = defaultdict(lambda: defaultdict(list))
 
     for fn in raw_functions:
-        filenames = fn.get("filenames")
-        if not isinstance(filenames, list) or not filenames:
+        if not isinstance(fn, Mapping):
             continue
-        primary_file = str(filenames[0])
-        regions = fn.get("regions") or []
+        filenames = fn.get("filenames")
+        if not isinstance(filenames, list) or not filenames or not isinstance(filenames[0], str):
+            continue
+        primary_file = filenames[0]
+        if not primary_file:
+            continue
+        regions_raw = fn.get("regions")
+        regions = regions_raw if isinstance(regions_raw, list) else []
 
         start_line = start_col = end_line = end_col = 0
         for reg in regions:
-            if isinstance(reg, (list, tuple)) and len(reg) >= 6 and int(reg[5]) == 0:
-                start_line = int(reg[0])
-                start_col = int(reg[1])
-                end_line = int(reg[2])
-                end_col = int(reg[3])
-                break
+            if isinstance(reg, (list, tuple)) and len(reg) >= 6:
+                fid = _require_strict_int(reg[5], field="region.file_id", min_value=0)
+                if fid == 0:
+                    start_line = _require_strict_int(
+                        reg[0], field="region.line_start", min_value=1, max_value=MAX_LINE_NUMBER
+                    )
+                    start_col = _require_strict_int(reg[1], field="region.col_start", min_value=0)
+                    end_line = _require_strict_int(
+                        reg[2], field="region.line_end", min_value=1, max_value=MAX_LINE_NUMBER
+                    )
+                    end_col = _require_strict_int(reg[3], field="region.col_end", min_value=0)
+                    break
         if (
             start_line == 0
             and regions
             and isinstance(regions[0], (list, tuple))
             and len(regions[0]) >= 4
         ):
-            start_line = int(regions[0][0])
-            start_col = int(regions[0][1])
-            end_line = int(regions[0][2])
-            end_col = int(regions[0][3])
+            start_line = _require_strict_int(
+                regions[0][0], field="region.line_start", min_value=1, max_value=MAX_LINE_NUMBER
+            )
+            start_col = _require_strict_int(regions[0][1], field="region.col_start", min_value=0)
+            end_line = _require_strict_int(
+                regions[0][2], field="region.line_end", min_value=1, max_value=MAX_LINE_NUMBER
+            )
+            end_col = _require_strict_int(regions[0][3], field="region.col_end", min_value=0)
 
         span_key = (start_line, start_col, end_line, end_col)
         groups_by_file[primary_file][span_key].append(fn)
 
-    # Accumulate per-file metrics (note: macro expansions in another file can contribute
-    # regions/lines via FileID > 0, so track file totals across all referenced filenames).
     file_fn_records: dict[str, list[FunctionCoverage]] = defaultdict(list)
     file_reg_total: dict[str, int] = defaultdict(int)
     file_reg_cov: dict[str, int] = defaultdict(int)
@@ -291,9 +365,16 @@ def compute_function_group_summaries(
     for primary_file, span_map in groups_by_file.items():
         for span_key in sorted(span_map.keys()):
             insts = span_map[span_key]
-            rep_name = str(insts[0].get("name", ""))
-            total_fn_count = sum(int(inst.get("count", 0)) for inst in insts)
-            covered_insts = sum(1 for inst in insts if int(inst.get("count", 0)) > 0)
+            raw_name = insts[0].get("name")
+            rep_name = raw_name if isinstance(raw_name, str) else ""
+            inst_counts: list[int] = []
+            for inst in insts:
+                raw_cnt = inst.get("count", 0)
+                inst_counts.append(
+                    _require_strict_int(raw_cnt, field="function.count", min_value=0)
+                )
+            total_fn_count = sum(inst_counts)
+            covered_insts = sum(1 for c in inst_counts if c > 0)
 
             file_fn_records[primary_file].append(
                 FunctionCoverage(
@@ -309,33 +390,50 @@ def compute_function_group_summaries(
                 )
             )
 
-            # Mirror LLVM's `FunctionCoverageSummary::get(CM, InstantiationGroup, Summaries)`:
-            # compute per-instantiation region/line/branch summaries and select the
-            # best-covered instantiation representative (highest covered regions, tie-broken
-            # by covered lines and execution count) for file-level summary accounting.
             best_key: tuple[int, int, int, int] | None = None
             best_regs: dict[str, tuple[int, int]] = {}
             best_lines: dict[str, tuple[int, int]] = {}
             best_branches: dict[str, tuple[int, int]] = {}
 
             for idx, inst in enumerate(insts):
-                fnames = [str(x) for x in (inst.get("filenames") or [])]
+                raw_fnames = inst.get("filenames")
+                fnames = (
+                    [x if isinstance(x, str) else "" for x in raw_fnames]
+                    if isinstance(raw_fnames, list)
+                    else []
+                )
                 inst_reg_tot: dict[str, int] = defaultdict(int)
                 inst_reg_cov: dict[str, int] = defaultdict(int)
                 inst_line_hits: dict[str, dict[int, int]] = defaultdict(dict)
                 inst_br_tot: dict[str, int] = defaultdict(int)
                 inst_br_cov: dict[str, int] = defaultdict(int)
 
-                for reg in inst.get("regions") or []:
+                inst_regions = inst.get("regions")
+                for reg in inst_regions if isinstance(inst_regions, list) else ():
                     if not isinstance(reg, (list, tuple)) or len(reg) < 8:
                         continue
-                    l1, l2 = int(reg[0]), int(reg[2])
-                    cnt = int(reg[4])
-                    fid = int(reg[5])
-                    kind = int(reg[7])
-                    if kind != 0 or fid < 0 or fid >= len(fnames):
+                    l1 = _require_strict_int(
+                        reg[0], field="region.line_start", min_value=1, max_value=MAX_LINE_NUMBER
+                    )
+                    l2 = _require_strict_int(
+                        reg[2], field="region.line_end", min_value=1, max_value=MAX_LINE_NUMBER
+                    )
+                    cnt = _require_strict_int(reg[4], field="region.count", min_value=0)
+                    fid = _require_strict_int(reg[5], field="region.file_id", min_value=0)
+                    kind = _require_strict_int(reg[7], field="region.kind", min_value=0)
+                    if kind != 0 or fid >= len(fnames):
                         continue
                     target_file = fnames[fid]
+                    if not target_file:
+                        continue
+                    if l2 < l1:
+                        continue
+                    span = l2 - l1
+                    if span > MAX_SPAN_LINES:
+                        raise ValueError(
+                            f"LLVM region span ({l1}..{l2}, {span} lines) "
+                            f"exceeds maximum allowed span ({MAX_SPAN_LINES})"
+                        )
                     inst_reg_tot[target_file] += 1
                     if cnt > 0:
                         inst_reg_cov[target_file] += 1
@@ -344,24 +442,29 @@ def compute_function_group_summaries(
                         prev = lm.get(ln)
                         lm[ln] = cnt if prev is None else max(prev, cnt)
 
-                for br in inst.get("branches") or []:
+                inst_branches = inst.get("branches")
+                for br in inst_branches if isinstance(inst_branches, list) else ():
                     if not isinstance(br, (list, tuple)) or len(br) < 9:
                         continue
-                    kind = int(br[8])
+                    kind = _require_strict_int(br[8], field="branch.kind", min_value=0)
                     if kind != 4:
                         continue
-                    fid = int(br[6])
-                    if fid < 0 or fid >= len(fnames):
+                    fid = _require_strict_int(br[6], field="branch.file_id", min_value=0)
+                    if fid >= len(fnames):
                         continue
                     target_file = fnames[fid]
+                    if not target_file:
+                        continue
+                    tc = _require_strict_int(br[4], field="branch.true_count", min_value=0)
+                    fc = _require_strict_int(br[5], field="branch.false_count", min_value=0)
                     inst_br_tot[target_file] += 2
-                    inst_br_cov[target_file] += int(int(br[4]) > 0) + int(int(br[5]) > 0)
+                    inst_br_cov[target_file] += int(tc > 0) + int(fc > 0)
 
                 total_cov_regs = sum(inst_reg_cov.values())
                 total_cov_lines = sum(
                     sum(1 for c in lm.values() if c > 0) for lm in inst_line_hits.values()
                 )
-                inst_count = int(inst.get("count", 0))
+                inst_count = inst_counts[idx]
                 cand_key = (total_cov_regs, total_cov_lines, inst_count, -idx)
                 if best_key is None or cand_key > best_key:
                     best_key = cand_key
@@ -410,7 +513,7 @@ def compute_function_group_summaries(
 
 
 def group_llvm_functions(
-    raw_functions: Sequence[dict[str, Any]],
+    raw_functions: Sequence[Any],
 ) -> dict[str, tuple[FunctionCoverage, ...]]:
     """Group LLVM function instantiations into deduplicated source functions per file."""
     summaries = compute_function_group_summaries(raw_functions)

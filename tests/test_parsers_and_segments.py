@@ -9,6 +9,7 @@ import pytest
 
 from py_llvm_cov import (
     CoverageSegment,
+    discover_coverage_artifacts,
     expand_llvm_segments,
     format_llvm_cov_report,
     is_external_rust_path,
@@ -24,6 +25,8 @@ from py_llvm_cov import (
     to_enaible_json,
     to_lcov,
 )
+from py_llvm_cov.llvm_segments import parse_raw_segment
+from py_llvm_cov.paths import to_posix_path
 from tests.oracle import parse_llvm_cov_total_row
 
 
@@ -380,3 +383,215 @@ def test_path_normalization_and_external_filtering(tmp_path: Path) -> None:
         normalize_coverage_path("/arbitrary/ci/build/crates/core/src/lib.rs", repo_root=tmp_path)
         == "crates/core/src/lib.rs"
     )
+
+
+def test_v012_segment_and_region_oom_span_bounds() -> None:
+    """Audit #1: crafted huge line numbers or spans must raise ValueError instead of OOM."""
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        expand_llvm_segments(
+            [
+                [1, 1, 1, True, True, False],
+                [1_000_000_000, 1, 0, False, False, False],
+            ]
+        )
+
+    # Even within MAX_LINE_NUMBER, an absurd single interior span > MAX_SPAN_LINES raises ValueError.
+    with pytest.raises(ValueError, match="exceeds maximum allowed span"):
+        expand_llvm_segments(
+            [
+                [1, 1, 1, True, True, False],
+                [700_000, 1, 0, False, False, False],
+            ]
+        )
+
+    # Crafted function region `[1, 1, 1_000_000_000, 1, 1, 0, 0, 0]` must raise ValueError.
+    crafted_region_payload = {
+        "type": "llvm.coverage.json.export",
+        "version": "2.0.1",
+        "data": [
+            {
+                "files": [
+                    {
+                        "filename": "src/lib.rs",
+                        "segments": [[1, 1, 1, True, True, False]],
+                    }
+                ],
+                "functions": [
+                    {
+                        "name": "dos_fn",
+                        "count": 1,
+                        "filenames": ["src/lib.rs"],
+                        "regions": [[1, 1, 1_000_000_000, 1, 1, 0, 0, 0]],
+                    }
+                ],
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        parse_llvm_cov_json(crafted_region_payload)
+
+    crafted_wide_region = {
+        "type": "llvm.coverage.json.export",
+        "version": "2.0.1",
+        "data": [
+            {
+                "files": [
+                    {
+                        "filename": "src/lib.rs",
+                        "segments": [[1, 1, 1, True, True, False]],
+                    }
+                ],
+                "functions": [
+                    {
+                        "name": "wide_fn",
+                        "count": 1,
+                        "filenames": ["src/lib.rs"],
+                        "regions": [[1, 1, 700_000, 1, 1, 0, 0, 0]],
+                    }
+                ],
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="exceeds maximum allowed span"):
+        parse_llvm_cov_json(crafted_wide_region)
+
+
+def test_v012_normalize_path_preserves_dotfiles_and_traversal(tmp_path: Path) -> None:
+    """Audit #2: never use str.lstrip('./') which strips '../' traversal and leading dots."""
+    assert normalize_coverage_path("../../outside.rs", repo_root=tmp_path) == "../../outside.rs"
+    assert normalize_coverage_path(".hidden/lib.rs", repo_root=tmp_path) == ".hidden/lib.rs"
+    assert normalize_coverage_path("./.hidden/lib.rs", repo_root=tmp_path) == ".hidden/lib.rs"
+    assert normalize_coverage_path("././src/lib.rs", repo_root=tmp_path) == "src/lib.rs"
+    assert normalize_coverage_path("../../outside.rs", repo_root=None) == "../../outside.rs"
+    assert normalize_coverage_path(".hidden/lib.rs", repo_root=None) == ".hidden/lib.rs"
+
+
+def test_v012_non_dict_functions_and_infinity_guards() -> None:
+    """Audit #3: non-dict function entries must not raise AttributeError; Infinity raises ValueError."""
+    # Non-dict item in data[].functions must be skipped cleanly (no AttributeError).
+    rep = parse_llvm_cov_json({"data": [{"functions": [123, None, "bad"], "files": []}]})
+    assert rep.files == ()
+
+    # JSON Infinity literal rejected via parse_constant (no OverflowError).
+    with pytest.raises(ValueError, match="numeric constant"):
+        parse_llvm_cov_json(
+            '{"data": [{"files": [{"filename": "src/lib.rs", "segments": [[1, 1, Infinity, true, true, false]]}]}]}'
+        )
+    # In-memory float("inf") rejected via strict int check (no OverflowError).
+    with pytest.raises(ValueError, match="Expected integer"):
+        parse_llvm_cov_json(
+            {
+                "data": [
+                    {
+                        "files": [
+                            {
+                                "filename": "src/lib.rs",
+                                "segments": [[1, 1, float("inf"), True, True, False]],
+                            }
+                        ]
+                    }
+                ]
+            }
+        )
+    with pytest.raises(ValueError, match="Expected integer"):
+        parse_tarpaulin_json(
+            {
+                "files": [
+                    {
+                        "path": ["src", "lib.rs"],
+                        "traces": [{"line": 1, "stats": {"Line": float("inf")}}],
+                    }
+                ]
+            }
+        )
+    with pytest.raises(ValueError, match="Expected integer"):
+        parse_coveralls_json(
+            {"source_files": [{"name": "src/lib.rs", "coverage": [float("inf")]}]}
+        )
+
+
+def test_v012_rejects_bool_coercion_negative_null_filename_and_str_segments() -> None:
+    """Audit #4: strict int (no bool), line>0, count>=0, no str/bytes segments, skip null filenames."""
+    # Reject str/bytes passed as segment sequence
+    with pytest.raises(ValueError, match="expected list/tuple"):
+        parse_raw_segment("123456")
+    with pytest.raises(ValueError, match="expected list/tuple"):
+        parse_raw_segment(b"123456")
+
+    # Reject bools, line <= 0, and negative counts in LLVM segments
+    for bad_seg in (
+        [True, 1, 1, True, True, False],
+        [1, False, 1, True, True, False],
+        [1, 1, True, True, True, False],
+        [0, 1, 1, True, True, False],
+        [-5, 1, 1, True, True, False],
+        [1, 1, -1, True, True, False],
+    ):
+        with pytest.raises(ValueError):
+            parse_raw_segment(bad_seg)
+
+    # Skip null / non-string filenames instead of turning None into "None"
+    rep_llvm = parse_llvm_cov_json(
+        {
+            "data": [
+                {
+                    "files": [
+                        {"filename": None, "segments": [[1, 1, 1, True, True, False]]},
+                        {"filename": 42, "segments": [[1, 1, 1, True, True, False]]},
+                    ]
+                }
+            ]
+        }
+    )
+    assert rep_llvm.files == ()
+
+    rep_covalls = parse_coveralls_json(
+        {"source_files": [{"name": None, "coverage": [1]}, {"name": 123, "coverage": [1]}]}
+    )
+    assert rep_covalls.files == ()
+
+    # Reject bool / negative / line<=0 in Tarpaulin & Coveralls
+    for bad_trace in (
+        {"line": True, "stats": {"Line": 1}},
+        {"line": 0, "stats": {"Line": 1}},
+        {"line": 1, "stats": {"Line": True}},
+        {"line": 1, "stats": {"Line": -2}},
+        {"line": 1, "stats": True},
+    ):
+        with pytest.raises(ValueError):
+            parse_tarpaulin_json({"files": [{"path": ["src", "lib.rs"], "traces": [bad_trace]}]})
+
+    for bad_cov in ([True], [False], [-1]):
+        with pytest.raises(ValueError):
+            parse_coveralls_json({"source_files": [{"name": "src/lib.rs", "coverage": bad_cov}]})
+
+
+def test_v012_windows_tarpaulin_path_list_and_symlink_discovery(tmp_path: Path) -> None:
+    """Audit #5: Windows tarpaulin path component lists normalize cleanly; symlinks skipped."""
+    assert to_posix_path("C:\\\\Users\\\\repo\\\\src\\\\lib.rs") == "C:/Users/repo/src/lib.rs"
+    tarp = {
+        "files": [
+            {
+                "path": ["C:\\", "Users", "repo", "src", "lib.rs"],
+                "traces": [{"line": 1, "stats": {"Line": 3}}],
+            }
+        ]
+    }
+    rep = parse_tarpaulin_json(tarp)
+    assert rep.files[0].filename == "C:/Users/repo/src/lib.rs"
+
+    # Symlinked artifact and symlinked coverage/ dir must be skipped by discover_coverage_artifacts.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret = outside / "lcov.info"
+    secret.write_text("SF:src/lib.rs\nDA:1,1\nend_of_record\n", encoding="utf-8")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "lcov.info").symlink_to(secret)
+    (repo / "coverage").symlink_to(outside)
+    real_cov = repo / "cobertura.xml"
+    real_cov.write_text("<coverage/>", encoding="utf-8")
+
+    discovered = discover_coverage_artifacts(repo)
+    assert [p.name for p in discovered] == ["cobertura.xml"]

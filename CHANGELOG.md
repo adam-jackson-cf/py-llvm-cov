@@ -5,6 +5,15 @@ All notable changes to `py-llvm-cov` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-28
+
+### Security & Bug Fixes
+- Bounded LLVM line-span expansion in `expand_llvm_segments()` and `compute_function_group_summaries()` (`MAX_LINE_NUMBER = 2_000_000`, `MAX_SPAN_LINES = 500_000`), raising `ValueError` on crafted multi-million-line segment or region spans instead of exhausting memory.
+- Fixed path prefix stripping in `normalize_coverage_path()` to strip only repeated `./` prefixes instead of `str.lstrip("./")`, preserving dotfiles/dotdirs (`.hidden/lib.rs`) and preventing `../../outside.rs` traversal prefixes from collapsing into repo-relative paths.
+- Hardened JSON parsing across `parse_llvm_cov_json()`, `parse_tarpaulin_json()`, `parse_coveralls_json()`, and `parse_codecov_json()`: skip non-mapping entries in `data[].functions`, reject non-standard JSON `Infinity`/`NaN` constants and non-finite floats (preventing `AttributeError`/`OverflowError`), reject `bool` coercion, negative counts, `line <= 0`, and string/bytes passed as segment sequences, and skip entries with `null`/non-string filenames instead of coercing `None` to `"None"`.
+- Fixed Windows path-component list joining in `parse_tarpaulin_json()` (e.g. `["C:\\", "Users", "repo", "src", "lib.rs"]` -> `C:/Users/repo/src/lib.rs`) and double-slash normalization in `to_posix_path()`.
+- Hardened `discover_coverage_artifacts()` to skip symlinked files and symlinked parent directories.
+
 ## [0.1.1] - 2026-12-28
 
 ### Security

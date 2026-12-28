@@ -43,7 +43,7 @@ from py_llvm_cov.rust_lexer import RustToken, analyze_rust_source, tokenize_rust
 from py_llvm_cov.workspace import RepoStaticAnalysis, analyze_rust_workspace, load_cargo_workspace
 from py_llvm_cov.xml_safety import parse_xml_safe
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "BranchCoverage",

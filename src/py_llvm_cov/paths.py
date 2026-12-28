@@ -34,18 +34,40 @@ _CI_WORKSPACE_PREFIXES: tuple[str, ...] = (
 )
 
 
+def _strip_dot_slash_prefix(path: str) -> str:
+    """Strip only repeated ``./`` path prefixes without corrupting dotfiles or ``../``."""
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def _has_parent_traversal(path: str) -> bool:
+    """Return True if *path* is ``..`` or starts with ``../``."""
+    return path == ".." or path.startswith("../")
+
+
 def to_posix_path(raw: str) -> str:
     """Normalize path separators to POSIX forward slashes without touching leading slash."""
     cleaned = raw.strip().replace("\\", "/")
     if cleaned.startswith("file://"):
         cleaned = cleaned[7:]
-    # Handle Windows drive prefixes like C:/foo -> C:/foo (normalized slashes)
-    if len(cleaned) >= 3 and cleaned[1] == ":" and cleaned[2] == "/":
-        drive = cleaned[:2]
-        rest = posixpath.normpath(cleaned[2:])
-        return f"{drive}{rest}"
     if not cleaned:
         return ""
+    # Handle Windows drive prefixes like C:/foo, C://foo, or C:
+    if len(cleaned) >= 2 and cleaned[0].isalpha() and cleaned[1] == ":":
+        drive = cleaned[:2]
+        tail = cleaned[2:]
+        if not tail:
+            return f"{drive}/"
+        if tail.startswith("/"):
+            # Collapse multiple leading slashes so posixpath.normpath never preserves `//`.
+            rest = posixpath.normpath("/" + tail.lstrip("/"))
+            return f"{drive}{rest}"
+        rest = posixpath.normpath(tail)
+        return f"{drive}/{rest}"
+    # Collapse leading double slash (`//foo`) so posixpath.normpath yields `/foo`.
+    if cleaned.startswith("//"):
+        cleaned = "/" + cleaned.lstrip("/")
     return posixpath.normpath(cleaned)
 
 
@@ -95,15 +117,15 @@ def normalize_coverage_path(
       ``/home/runner/work/repo/repo/...``).
     - Tail-matching against *known_repo_files* (or filesystem checks under *repo_root*)
       when coverage was generated on another machine/container.
+    - Preserves dotfiles/dotdirs (``.hidden/lib.rs``) and never strips ``../`` traversal
+      segments into fake repo-relative paths.
     """
     norm = to_posix_path(raw_path)
     if not norm:
         return ""
 
     if repo_root is None:
-        if norm.startswith("./"):
-            return norm[2:]
-        return norm
+        return _strip_dot_slash_prefix(norm)
 
     resolved_root = repo_root.resolve()
     root_posix = to_posix_path(str(resolved_root))
@@ -117,10 +139,12 @@ def normalize_coverage_path(
         if norm == prefix.rstrip("/"):
             return "."
 
-    # 2. If it's already a relative path, check direct existence.
-    is_abs = norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":")
+    # 2. If it's already a relative path, strip only repeated `./` prefixes; never strip `../` or `.dotfile`.
+    is_abs = norm.startswith("/") or (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":")
     if not is_abs:
-        rel = norm.lstrip("./")
+        rel = _strip_dot_slash_prefix(norm)
+        if _has_parent_traversal(rel):
+            return rel
         if known_repo_files is not None and rel in known_repo_files:
             return rel
         if (resolved_root / rel).exists():
@@ -138,6 +162,8 @@ def normalize_coverage_path(
 
     # 4. Known CI/Docker workspace prefixes.
     for cand in _strip_ci_prefix(norm):
+        if _has_parent_traversal(cand):
+            continue
         if known_repo_files is not None:
             if cand in known_repo_files:
                 return cand
@@ -148,6 +174,8 @@ def normalize_coverage_path(
     parts = [p for p in norm.split("/") if p and not p.endswith(":")]
     for i in range(1, len(parts)):
         tail = "/".join(parts[i:])
+        if _has_parent_traversal(tail):
+            continue
         if known_repo_files is not None:
             if tail in known_repo_files:
                 return tail

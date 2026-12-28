@@ -14,11 +14,12 @@ from __future__ import annotations
 import contextlib
 import json
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from py_llvm_cov.llvm_segments import (
+    MAX_LINE_NUMBER,
     aggregate_summaries,
     compute_function_group_summaries,
     expand_llvm_segments,
@@ -39,17 +40,64 @@ from py_llvm_cov.paths import is_external_rust_path, normalize_coverage_path
 from py_llvm_cov.xml_safety import parse_xml_safe
 
 
+def _reject_json_constant(constant: str) -> Any:
+    raise ValueError(f"Invalid non-standard JSON numeric constant: {constant}")
+
+
+def _strict_int(
+    value: Any,
+    *,
+    field: str,
+    min_value: int | None = None,
+    max_value: int | None = None,
+) -> int:
+    """Validate that *value* is a true ``int`` (rejecting ``bool``, floats, and ``Infinity``)."""
+    if type(value) is not int:
+        raise ValueError(f"Expected integer for {field}, got {type(value).__name__}: {value!r}")
+    if min_value is not None and value < min_value:
+        raise ValueError(f"Value for {field} must be >= {min_value}, got {value}")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"Value for {field} exceeds maximum {max_value}: {value}")
+    return value
+
+
+def _join_tarpaulin_path_components(components: Sequence[str]) -> str:
+    """Join ``cargo-tarpaulin`` JSON path component arrays across POSIX and Windows roots."""
+    if not components:
+        return ""
+    first = components[0].replace("\\", "/")
+    # Windows drive root e.g. ["C:\\", "Users", "repo", "src", "lib.rs"] or ["C:", "Users", ...]
+    if len(first) >= 2 and first[0].isalpha() and first[1] == ":":
+        drive = first[:2]
+        first_rest = first[2:].strip("/")
+        rest_parts = [p.replace("\\", "/").strip("/") for p in components[1:]]
+        cleaned = [p for p in (first_rest, *rest_parts) if p]
+        return f"{drive}/" + "/".join(cleaned)
+    has_leading_root = first in ("", "/") or first.startswith("/")
+    parts = [p.replace("\\", "/").strip("/") for p in components]
+    cleaned = [p for p in parts if p]
+    if not cleaned:
+        return "/" if has_leading_root else ""
+    return ("/" if has_leading_root else "") + "/".join(cleaned)
+
+
 def _load_json_input(path_or_data: Path | str | Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(path_or_data, Mapping):
         return dict(path_or_data)
     if isinstance(path_or_data, Path):
-        raw = json.loads(path_or_data.read_text(encoding="utf-8-sig"))
+        raw = json.loads(
+            path_or_data.read_text(encoding="utf-8-sig"),
+            parse_constant=_reject_json_constant,
+        )
     else:
         stripped = path_or_data.lstrip()
         if stripped.startswith("{") or stripped.startswith("["):
-            raw = json.loads(path_or_data)
+            raw = json.loads(path_or_data, parse_constant=_reject_json_constant)
         else:
-            raw = json.loads(Path(path_or_data).read_text(encoding="utf-8-sig"))
+            raw = json.loads(
+                Path(path_or_data).read_text(encoding="utf-8-sig"),
+                parse_constant=_reject_json_constant,
+            )
     if not isinstance(raw, dict):
         raise ValueError("Expected top-level JSON object for coverage report")
     return raw
@@ -70,8 +118,8 @@ def _metric_from_dict(raw: Any) -> MetricSummary:
     if not isinstance(raw, Mapping):
         return MetricSummary()
     return MetricSummary(
-        count=int(raw.get("count", 0)),
-        covered=int(raw.get("covered", 0)),
+        count=_strict_int(raw.get("count", 0), field="summary.count", min_value=0),
+        covered=_strict_int(raw.get("covered", 0), field="summary.covered", min_value=0),
     )
 
 
@@ -112,8 +160,8 @@ def parse_llvm_cov_json(
         for raw_file in raw_files:
             if not isinstance(raw_file, Mapping):
                 continue
-            raw_filename = str(raw_file.get("filename", ""))
-            if not raw_filename:
+            raw_filename = raw_file.get("filename")
+            if not isinstance(raw_filename, str) or not raw_filename:
                 continue
             if exclude_external and is_external_rust_path(raw_filename):
                 continue
@@ -281,9 +329,9 @@ def parse_tarpaulin_json(
             continue
         raw_path_field = entry.get("path")
         if isinstance(raw_path_field, list):
-            has_leading_root = bool(raw_path_field) and str(raw_path_field[0]) in ("", "/")
-            parts = [str(p).strip("/") for p in raw_path_field if str(p).strip("/")]
-            raw_filename = ("/" if has_leading_root else "") + "/".join(parts)
+            if not all(isinstance(p, str) for p in raw_path_field):
+                continue
+            raw_filename = _join_tarpaulin_path_components(raw_path_field)
         elif isinstance(raw_path_field, str):
             raw_filename = raw_path_field
         else:
@@ -304,23 +352,36 @@ def parse_tarpaulin_json(
             for trace in traces:
                 if not isinstance(trace, Mapping):
                     continue
-                line_no = trace.get("line")
-                if not isinstance(line_no, int) or line_no <= 0:
-                    continue
+                line_no = _strict_int(
+                    trace.get("line"),
+                    field="tarpaulin.trace.line",
+                    min_value=1,
+                    max_value=MAX_LINE_NUMBER,
+                )
                 stats = trace.get("stats")
                 hits = 0
                 if isinstance(stats, Mapping):
-                    line_val = stats.get("Line")
-                    if isinstance(line_val, int):
-                        hits = line_val
-                    elif isinstance(stats.get("Condition"), list):
-                        hits = sum(
-                            int(c.get("true_hits", 0)) + int(c.get("false_hits", 0))
-                            for c in stats["Condition"]
-                            if isinstance(c, Mapping)
+                    if "Line" in stats:
+                        hits = _strict_int(
+                            stats["Line"], field="tarpaulin.trace.stats.Line", min_value=0
                         )
-                elif isinstance(stats, int):
-                    hits = stats
+                    elif isinstance(stats.get("Condition"), list):
+                        hits = 0
+                        for cond in stats["Condition"]:
+                            if isinstance(cond, Mapping):
+                                th = _strict_int(
+                                    cond.get("true_hits", 0),
+                                    field="tarpaulin.condition.true_hits",
+                                    min_value=0,
+                                )
+                                fh = _strict_int(
+                                    cond.get("false_hits", 0),
+                                    field="tarpaulin.condition.false_hits",
+                                    min_value=0,
+                                )
+                                hits += th + fh
+                elif stats is not None:
+                    hits = _strict_int(stats, field="tarpaulin.trace.stats", min_value=0)
                 # Multiple traces can map to the same line; keep max hits (same as tarpaulin).
                 prev = line_hits.get(line_no)
                 line_hits[line_no] = hits if prev is None else max(prev, hits)
@@ -333,8 +394,12 @@ def parse_tarpaulin_json(
             )
         else:
             lines_metric = MetricSummary(
-                count=int(entry.get("coverable", 0)),
-                covered=int(entry.get("covered", 0)),
+                count=_strict_int(
+                    entry.get("coverable", 0), field="tarpaulin.coverable", min_value=0
+                ),
+                covered=_strict_int(
+                    entry.get("covered", 0), field="tarpaulin.covered", min_value=0
+                ),
             )
 
         summary = CoverageSummary(lines=lines_metric)
@@ -374,8 +439,10 @@ def parse_coveralls_json(
     for entry in source_files:
         if not isinstance(entry, Mapping):
             continue
-        raw_filename = str(entry.get("name", ""))
-        if not raw_filename or (exclude_external and is_external_rust_path(raw_filename)):
+        raw_filename = entry.get("name")
+        if not isinstance(raw_filename, str) or not raw_filename:
+            continue
+        if exclude_external and is_external_rust_path(raw_filename):
             continue
         norm_filename = normalize_coverage_path(
             raw_filename,
@@ -389,7 +456,7 @@ def parse_coveralls_json(
             for idx, val in enumerate(coverage_arr, start=1):
                 if val is None:
                     continue
-                line_hits[idx] = int(val)
+                line_hits[idx] = _strict_int(val, field="coveralls.coverage", min_value=0)
 
         # Coveralls optional `branches`: flat 4-tuples [line, block, branch_no, hits].
         branches_arr = entry.get("branches")
@@ -398,9 +465,18 @@ def parse_coveralls_json(
             # Group pairs by (line, block)
             grouped_br: dict[tuple[int, int], list[int]] = defaultdict(list)
             for i in range(0, len(branches_arr) - 3, 4):
-                br_line = int(branches_arr[i])
-                br_block = int(branches_arr[i + 1])
-                br_hits = int(branches_arr[i + 3])
+                br_line = _strict_int(
+                    branches_arr[i],
+                    field="coveralls.branch.line",
+                    min_value=1,
+                    max_value=MAX_LINE_NUMBER,
+                )
+                br_block = _strict_int(
+                    branches_arr[i + 1], field="coveralls.branch.block", min_value=0
+                )
+                br_hits = _strict_int(
+                    branches_arr[i + 3], field="coveralls.branch.hits", min_value=0
+                )
                 grouped_br[(br_line, br_block)].append(br_hits)
             for (br_line, _), hits_pair in sorted(grouped_br.items()):
                 true_c = hits_pair[0] if len(hits_pair) >= 1 else 0
@@ -460,13 +536,14 @@ def parse_codecov_json(
 
     file_records: list[FileCoverage] = []
     for raw_filename, lines_obj in cov_map.items():
-        raw_str = str(raw_filename)
-        if not raw_str or (exclude_external and is_external_rust_path(raw_str)):
+        if not isinstance(raw_filename, str) or not raw_filename:
+            continue
+        if exclude_external and is_external_rust_path(raw_filename):
             continue
         if not isinstance(lines_obj, Mapping):
             continue
         norm_filename = normalize_coverage_path(
-            raw_str,
+            raw_filename,
             repo_root=repo_root,
             known_repo_files=known_repo_files,
         )
@@ -480,9 +557,13 @@ def parse_codecov_json(
                 line_no = int(line_key)
             except (TypeError, ValueError):
                 continue
+            if line_no <= 0 or line_no > MAX_LINE_NUMBER:
+                raise ValueError(f"Invalid Codecov line number: {line_no}")
             if val is None:
                 continue
-            if isinstance(val, int):
+            if type(val) is int:
+                if val < 0:
+                    raise ValueError(f"Negative Codecov hit count on line {line_no}: {val}")
                 line_hits[line_no] = val
             elif isinstance(val, str) and "/" in val:
                 # Partial branch string e.g. "1/2"
@@ -492,9 +573,15 @@ def parse_codecov_json(
                     tot_b = int(parts[1])
                 except ValueError:
                     continue
+                if cov_b < 0 or tot_b < 0:
+                    raise ValueError(f"Negative Codecov branch count on line {line_no}: {val!r}")
                 br_covered += cov_b
                 br_total += tot_b
                 line_hits[line_no] = 1 if cov_b > 0 else 0
+            else:
+                raise ValueError(
+                    f"Unsupported Codecov coverage value on line {line_no}: {val!r}"
+                )
 
         lines_metric = MetricSummary(
             count=len(line_hits),
@@ -857,7 +944,7 @@ def parse_coverage_artifact(
         )
 
     if stripped.startswith("{"):
-        data = json.loads(text)
+        data = json.loads(text, parse_constant=_reject_json_constant)
         if not isinstance(data, dict):
             raise ValueError(f"Unsupported JSON coverage artifact: {p}")
         if "data" in data and (
