@@ -312,10 +312,52 @@ def test_parse_coverage_artifact_autodetect_and_xxe_guard(tmp_path: Path) -> Non
     assert rep.source_format == "tarpaulin-json"
     assert rep.summary.lines.covered == 1
 
-    xxe_file = tmp_path / "bad.xml"
-    xxe_file.write_text('<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><coverage/>', encoding="utf-8")
-    with pytest.raises(ValueError, match="ENTITY"):
-        parse_cobertura(xxe_file)
+    # Reject <!ENTITY and all unsafe <!DOCTYPE constructs (case-insensitive)
+    unsafe_payloads = [
+        '<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><coverage/>',
+        '<!doctype coverage [<!entity x "boom">]><coverage/>',
+        '<!ENTITY standalone "val"><coverage/>',
+        '<!DOCTYPE coverage SYSTEM "http://evil.example/xxe.dtd"><coverage/>',
+        '<!doctype coverage system "file:///etc/passwd"><coverage/>',
+        '<!DOCTYPE coverage PUBLIC "-//EVIL//DTD//EN" "http://evil.example/x.dtd"><coverage/>',
+        "<!DOCTYPE coverage []><coverage/>",
+        '<!DOCTYPE foo SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd"><coverage/>',
+        '<!DOCTYPE coverage SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd" []><coverage/>',
+        (
+            '<!DOCTYPE coverage SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd">\n'
+            '<!DOCTYPE coverage SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd">\n'
+            "<coverage/>"
+        ),
+        '<!DOCTYPE coverage SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd\'><coverage/>',
+        "<!DOCTYPE coverage [ <coverage/>",
+    ]
+    for idx, xml_body in enumerate(unsafe_payloads):
+        bad_file = tmp_path / f"bad_{idx}.xml"
+        bad_file.write_text(xml_body, encoding="utf-8")
+        with pytest.raises(ValueError, match=r"(?i)(ENTITY|DOCTYPE|DTD)"):
+            parse_cobertura(bad_file)
+
+    # Canonical benign Cobertura DTD emitted by `cargo llvm-cov report --cobertura` is stripped safely
+    benign_xml = (
+        '<?xml version="1.0" ?>\n'
+        '<!DOCTYPE coverage SYSTEM "https://cobertura.sourceforge.net/xml/coverage-04.dtd">\n'
+        '<coverage><packages><package name="src"><classes>'
+        '<class filename="src/lib.rs"><lines><line number="1" hits="2"/></lines></class>'
+        "</classes></package></packages></coverage>\n"
+    )
+    ok_rep = parse_cobertura(benign_xml)
+    assert ok_rep.summary.lines.covered == 1
+
+    # Single-quoted / http / multiline canonical Cobertura DTD also works when allow_cobertura_dtd=True
+    benign_single = benign_xml.replace(
+        '"https://cobertura.sourceforge.net/xml/coverage-04.dtd"',
+        "\n  'http://cobertura.sourceforge.net/xml/coverage-04.dtd'",
+    )
+    assert parse_cobertura(benign_single).summary.lines.covered == 1
+
+    # Strict allow_cobertura_dtd=False rejects even the canonical Cobertura DTD
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        parse_cobertura(benign_xml, allow_cobertura_dtd=False)
 
 
 def test_path_normalization_and_external_filtering(tmp_path: Path) -> None:

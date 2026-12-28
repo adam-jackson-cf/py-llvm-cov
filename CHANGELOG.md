@@ -5,6 +5,12 @@ All notable changes to `py-llvm-cov` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-28
+
+### Security
+- Hardened `parse_cobertura()` via new `py_llvm_cov.xml_safety.parse_xml_safe()` helper: strictly rejects all `<!ENTITY` declarations, internal DTD subsets (including empty `[]`), `PUBLIC` DTDs, arbitrary external `SYSTEM` DTDs, multiple or malformed `<!DOCTYPE` declarations (case-insensitively), and enforces expat DTD/entity handler blocks.
+- Preserves live parity with `cargo llvm-cov report --cobertura` by stripping at most one canonical benign Cobertura DTD header (`coverage-03.dtd` / `coverage-04.dtd` on `cobertura.sourceforge.net`) prior to parsing when `allow_cobertura_dtd=True`, and supports strict `allow_cobertura_dtd=False` mode.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

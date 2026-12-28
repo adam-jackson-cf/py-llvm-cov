@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import xml.etree.ElementTree as ET
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
@@ -37,6 +36,7 @@ from py_llvm_cov.models import (
     MetricSummary,
 )
 from py_llvm_cov.paths import is_external_rust_path, normalize_coverage_path
+from py_llvm_cov.xml_safety import parse_xml_safe
 
 
 def _load_json_input(path_or_data: Path | str | Mapping[str, Any]) -> dict[str, Any]:
@@ -717,12 +717,11 @@ def parse_cobertura(
     repo_root: Path | None = None,
     known_repo_files: set[str] | None = None,
     exclude_external: bool = True,
+    allow_cobertura_dtd: bool = True,
 ) -> CoverageReport:
     """Parse Cobertura XML coverage reports (including ``cargo llvm-cov --cobertura``)."""
     text = _load_text_input(path_or_text)
-    if "<!ENTITY" in text.upper():
-        raise ValueError("Refusing to parse XML with ENTITY declarations")
-    root = ET.fromstring(text)
+    root = parse_xml_safe(text, allow_cobertura_dtd=allow_cobertura_dtd)
 
     sources: list[str] = []
     for src_el in root.findall("./sources/source"):
